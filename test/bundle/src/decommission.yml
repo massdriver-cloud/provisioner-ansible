@@ -1,0 +1,8 @@
+- name: Decommission example
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Remove config file
+      ansible.builtin.file:
+        path: "/tmp/{{ md_metadata.name_prefix }}.json"
+        state: absent

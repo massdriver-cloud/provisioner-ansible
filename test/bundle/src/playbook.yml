@@ -1,0 +1,31 @@
+- name: Provision example
+  hosts: localhost
+  gather_facts: false
+  vars:
+    config_path: "/tmp/{{ md_metadata.name_prefix }}.json"
+  tasks:
+    - name: Write config file
+      ansible.builtin.copy:
+        dest: "{{ config_path }}"
+        content: "{{ {'message': message, 'region': envs.REGION} | to_nice_json }}"
+        mode: "0600"
+
+    - name: Use a secret without logging it
+      ansible.builtin.assert:
+        that: secrets.API_KEY | length > 0
+        quiet: true
+      no_log: true
+
+    - name: Publish outputs
+      ansible.builtin.set_stats:
+        aggregate: false
+        data:
+          config_path: "{{ config_path }}"
+          action: "{{ massdriver.deployment_action }}"
+
+    - name: Publish per-host outputs
+      ansible.builtin.set_stats:
+        per_host: true
+        aggregate: false
+        data:
+          python: "{{ ansible_playbook_python }}"

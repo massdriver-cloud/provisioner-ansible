@@ -1,0 +1,24 @@
+schema: draft-07
+name: ansible-example
+description: Example bundle used to test the Ansible provisioner
+source_url: github.com/massdriver-cloud/provisioner-ansible
+type: infrastructure
+
+steps:
+  - path: src
+    provisioner: ansible
+
+params:
+  required:
+    - message
+  properties:
+    message:
+      type: string
+      title: Message
+
+dependencies: {}
+
+resources:
+  config:
+    resource_type: example-config
+    required: true
