@@ -6,7 +6,7 @@ Runs a step with [Ansible](https://www.ansible.com/). Source: [provisioner-ansib
 
 ## Usage
 
-Each step runs one Ansible playbook against the hosts in its inventory, usually to configure servers that another bundle created. The inventory and the SSH key come from the step's config, typically from a dependency (see [Configuration](#configuration)). Params and dependencies arrive as variables, and data the playbook records with `set_stats` becomes the step's resources.
+Each step runs one Ansible playbook over SSH, usually to configure VMs that an earlier step of the same bundle created. It can also configure a VM from another bundle. The hosts come from an `ssh_authentication` connection or from the instance's stash (see [Hosts](#hosts)). Params and dependencies arrive as variables, and data the playbook records with `set_stats` becomes the step's resources.
 
 Ansible keeps no state between runs and has no built-in destroy. The playbook runs in full on every `provision`, so it should be idempotent, and the step needs a `decommission.yml` that undoes it.
 
@@ -28,6 +28,8 @@ The step's `path` holds:
 
 When `requirements.yml` is present, `ansible-galaxy install -r requirements.yml` runs first.
 
+When there are no [hosts](#hosts), `plan` runs Checkov and skips the playbook, because the hosts are usually created by an earlier step on `provision`. `provision` fails. `decommission` skips the playbook and deletes the step's resources.
+
 `plan` runs in Ansible's [check mode](https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_checkmode.html), which reports changes without making them. Modules that don't support check mode, such as `command` and `shell`, are skipped.
 
 ## Tooling
@@ -41,23 +43,49 @@ Images are tagged by the `ansible` package's major version (`massdrivercloud/pro
 
 | Key | Type | Default | Description |
 |-|-|-|-|
-| `inventory` | object | | The hosts to run against, in Ansible's [YAML/JSON inventory format](https://docs.ansible.com/ansible/latest/inventory_guide/intro_inventory.html). Without one, the playbook runs against `localhost`. |
-| `ssh.private_key` | string | | SSH private key for connecting to the inventory's hosts. Host keys are accepted on first connect. |
+| `ssh_authentication` | object | | Overrides fields of the hosts: `hostname`, `user` or `private_key` (see [Hosts](#hosts)). |
 | `checkov.enable` | boolean | `true` | Runs Checkov. |
 | `checkov.quiet` | boolean | `true` | Shows only failed checks (`--quiet`). |
 | `checkov.halt_on_failure` | boolean | `false` | Fails the deployment on a failed check (drops `--soft-fail`). |
 
-For example, a step that configures a VM from the bundle's `vm` dependency:
+### Hosts
 
-```yaml massdriver.yaml
-steps:
-  - path: src
-    provisioner: ansible
-    config:
-      inventory: '{all: {hosts: {vm: {ansible_host: .dependencies.vm.public_ip, ansible_user: "ubuntu"}}}}'
-      ssh:
-        private_key: .dependencies.vm.ssh.private_key
+Each host needs three fields, the same as in the [`ssh-authentication`](https://github.com/massdriver-cloud/artifact-definitions/blob/main/definitions/artifacts/ssh-authentication.json) resource type. Other fields are ignored.
+
+| Field | Description |
+|-|-|
+| `hostname` | Address of the host. Also the host's name in the inventory, so it must be unique. |
+| `user` | User to connect as. |
+| `private_key` | SSH private key for the user. |
+
+The provisioner takes its hosts from the first of these that has any:
+
+1. **The `ssh_authentication` connection**, merged with the `ssh_authentication` config: one host, usually a VM from another bundle. The config alone can also supply a whole host.
+2. **The instance stash entry `ansible/hosts`**: one or more hosts that an earlier step of the bundle wrote, with the `ssh_authentication` config overriding the same fields on every host.
+
+The stash entry is a JSON object with a `hosts` list. An OpenTofu step that creates VMs can write it with the [Massdriver provider](https://registry.terraform.io/providers/massdriver-cloud/massdriver/latest/docs/resources/stash_entry):
+
+```hcl
+resource "tls_private_key" "ssh" {
+  algorithm = "ED25519"
+}
+
+resource "massdriver_stash_entry" "ansible_hosts" {
+  key    = "ansible/hosts"
+  format = "JSON"
+  sensitive_value = jsonencode({
+    hosts = [for vm in aws_instance.web : {
+      hostname    = vm.public_ip
+      user        = "ubuntu"
+      private_key = tls_private_key.ssh.private_key_openssh
+    }]
+  })
+}
 ```
+
+Every host is added to the `all` group of the inventory, so playbooks use `hosts: all`. Host keys are accepted on first connect.
+
+The entry lists the hosts as they were at the last `provision`, so instances that an autoscaling group adds later are configured on the next deployment. On `decommission`, some of the listed hosts may be gone: set `ignore_unreachable: true` on the plays in `decommission.yml`.
 
 ## Inputs
 

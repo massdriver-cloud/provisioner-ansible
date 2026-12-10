@@ -14,6 +14,9 @@ connections_path="$entrypoint_dir/connections.json"
 config_path="$entrypoint_dir/config.json"
 inventory_path="$entrypoint_dir/inventory.json"
 outputs_path="$entrypoint_dir/outputs.json"
+keys_dir="$HOME/.ssh/hosts"
+
+stash_key="ansible/hosts"
 
 # Utility function for extracting JSON booleans with default values (since jq "//" doesn't work for properly for booleans)
 jq_bool_default() {
@@ -29,20 +32,75 @@ jq_bool_default() {
   jq -r "if $query == null then $default else $query end" "$data"
 }
 
-# Utility function for configuring SSH for host connections
-setup_ssh() {
-    local private_key
-    private_key=$(jq -r '.ssh.private_key // empty' "$config_path")
-
-    if [ -z "$private_key" ]; then
+# Utility function for finding the hosts to run against. Sets $hosts to a JSON
+# list of {hostname, user, private_key} and $hosts_source to where they came from.
+#   1. The ssh_authentication connection, deep-merged with config.ssh_authentication
+#   2. The instance stash entry $stash_key: {"hosts": [...]}, with
+#      config.ssh_authentication applied to every host
+resolve_hosts() {
+    local connection
+    connection=$(jq -c -s '(.[1].ssh_authentication // {}) * (.[0].ssh_authentication // {})' "$config_path" "$connections_path")
+    if [ -n "$(jq -r '.hostname // empty' <<< "$connection")" ]; then
+        hosts=$(jq -c '[.]' <<< "$connection")
+        hosts_source="the ssh_authentication connection"
         return
     fi
 
-    echo "Configuring SSH for host connections..."
-    mkdir -p ~/.ssh
-    chmod 700 ~/.ssh
-    echo "$private_key" > ~/.ssh/id_rsa
-    chmod 600 ~/.ssh/id_rsa
+    local entry status=0
+    entry=$(xo stash get "$stash_key" --scope instance) || status=$?
+    case $status in
+        0 ) ;;
+        2 )
+            hosts='[]'
+            return
+            ;;
+        * )
+            echo -e "${RED}Error: could not read the instance stash entry '$stash_key'.${NC}"
+            exit 1
+            ;;
+    esac
+
+    if ! jq -e 'type == "object" and (.hosts | type) == "array"' <<< "$entry" > /dev/null 2>&1; then
+        echo -e "${RED}Error: the instance stash entry '$stash_key' must be a JSON object with a \"hosts\" list.${NC}"
+        exit 1
+    fi
+    hosts=$(jq -c --argjson overrides "$(jq -c '.ssh_authentication // {}' "$config_path")" \
+        '[.hosts[] | if type == "object" then . * $overrides else . end]' <<< "$entry")
+    hosts_source="the instance stash entry '$stash_key'"
+}
+
+# Utility function for checking that every host has the required fields and a unique hostname
+validate_hosts() {
+    local errors
+    errors=$(jq -r '
+        (to_entries[] | .key as $i | .value |
+            if type != "object" then "host \($i) is not an object"
+            else ["hostname", "user", "private_key"][] as $field
+                | select((.[$field] | type) != "string" or .[$field] == "")
+                | "host \($i) is missing \"\($field)\""
+            end),
+        ([.[] | objects | .hostname | strings] | group_by(.) | map(select(length > 1)[0])[]
+            | "hostname \"\(.)\" appears more than once")
+    ' <<< "$hosts")
+
+    if [ -n "$errors" ]; then
+        echo -e "${RED}Error: invalid hosts from $hosts_source:${NC}"
+        echo "$errors" | sed 's/^/  - /'
+        exit 1
+    fi
+}
+
+# Utility function for writing each host's key and the inventory
+write_inventory() {
+    local count i
+    count=$(jq 'length' <<< "$hosts")
+
+    mkdir -p "$keys_dir"
+    chmod 700 ~/.ssh "$keys_dir"
+    for ((i = 0; i < count; i++)); do
+        jq -r ".[$i].private_key" <<< "$hosts" > "$keys_dir/host-$i"
+        chmod 600 "$keys_dir/host-$i"
+    done
 
     # Accept new host keys on first connect, but reject changed keys
     cat > ~/.ssh/config <<EOF
@@ -51,7 +109,14 @@ Host *
 EOF
     chmod 600 ~/.ssh/config
 
-    echo -e "${GREEN}SSH configured successfully.${NC}"
+    jq --arg keys_dir "$keys_dir" '
+        reduce to_entries[] as $host ({all: {hosts: {}}};
+            .all.hosts[$host.value.hostname] = {
+                ansible_host: $host.value.hostname,
+                ansible_user: $host.value.user,
+                ansible_ssh_private_key_file: "\($keys_dir)/host-\($host.key)"
+            })
+    ' <<< "$hosts" > "$inventory_path"
 }
 
 # Utility function for creating an attestation. An attestation that can't be
@@ -130,21 +195,33 @@ if [ ! -f "$playbook" ]; then
     exit 1
 fi
 
-# Params and connections are passed to the playbook as extra vars
-ansible_flags=(-e "@$params_path" -e "@$connections_path")
+resolve_hosts
 
-# The inventory comes from config. Without one, the playbook runs against localhost.
-inventory=$(jq -c '.inventory // empty' "$config_path")
-if [ -n "$inventory" ]; then
-    if [ "$(jq -r 'type' <<< "$inventory")" != "object" ]; then
-        echo -e "${RED}Error: config.inventory must be an object in Ansible's YAML/JSON inventory format.${NC}"
-        exit 1
-    fi
-    echo "$inventory" > "$inventory_path"
-    ansible_flags+=(-i "$inventory_path")
+if [ "$(jq 'length' <<< "$hosts")" -eq 0 ]; then
+    case $MASSDRIVER_DEPLOYMENT_ACTION in
+        plan )
+            evaluate_checkov
+            echo -e "${YELLOW}No hosts yet: they come from the ssh_authentication connection or the instance stash entry '$stash_key', which an earlier step writes on provision. Skipping the playbook.${NC}"
+            exit 0
+            ;;
+        provision )
+            echo -e "${RED}Error: no hosts found. Connect an ssh_authentication resource, or have an earlier step write the instance stash entry '$stash_key'.${NC}"
+            exit 1
+            ;;
+        decommission )
+            echo -e "${YELLOW}Warning: no hosts found. Skipping $playbook.${NC}"
+            xo resource decommission
+            exit 0
+            ;;
+    esac
 fi
 
-setup_ssh
+validate_hosts
+echo "Running against $(jq 'length' <<< "$hosts") host(s) from $hosts_source."
+write_inventory
+
+# Params and connections are passed to the playbook as extra vars
+ansible_flags=(-i "$inventory_path" -e "@$params_path" -e "@$connections_path")
 
 if [ -f requirements.yml ]; then
     echo "Installing Ansible Galaxy requirements..."
