@@ -1,6 +1,14 @@
 # Ansible Provisioner
 
 > **Alpha:** this provisioner is in alpha. Its design, including its configuration, may change before it is stable.
+>
+> It isn't an official Massdriver provisioner, but you can use it by setting a step's `provisioner` to its image reference:
+>
+> ```yaml massdriver.yaml
+> steps:
+>   - path: src
+>     provisioner: massdrivercloud/provisioner-ansible
+> ```
 
 Runs a step with [Ansible](https://www.ansible.com/). Source: [provisioner-ansible](https://github.com/massdriver-cloud/provisioner-ansible).
 
@@ -73,8 +81,9 @@ resource "tls_private_key" "ssh" {
 }
 
 resource "massdriver_stash_entry" "ansible_hosts" {
-  key    = "provisioner/ansible/hosts"
-  format = "JSON"
+  instance = var.md_metadata.default_tags["md-instance"]
+  key      = "provisioner/ansible/hosts"
+  format   = "JSON"
   sensitive_value = jsonencode({
     hosts = [for vm in aws_instance.web : {
       hostname    = vm.public_ip
@@ -181,5 +190,18 @@ Ansible has no outputs of its own, so `outputs` holds the data the playbook reco
 ```
 
 Use `aggregate: false` so that setting a key again replaces its value. By default, `set_stats` merges dicts and adds or concatenates other values.
+
+### Outputs from several hosts
+
+`set_stats` data isn't kept per host. When a play runs on several hosts and each sets the same key, the host that sets it last wins. To publish values from every host, set them once for the whole play:
+
+```yaml playbook.yml
+- name: Publish outputs
+  ansible.builtin.set_stats:
+    aggregate: false
+    data:
+      hostnames: "{{ ansible_play_hosts | map('extract', hostvars, 'ansible_host') | list }}"
+  run_once: true
+```
 
 On `decommission`, the provisioner deletes the resources that the step has templates for.
