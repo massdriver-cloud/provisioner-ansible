@@ -8,15 +8,17 @@ Runs a step with [Ansible](https://www.ansible.com/). Source: [provisioner-ansib
 
 Each step runs one Ansible playbook over SSH, usually to configure VMs that an earlier step of the same bundle created. It can also configure a VM from another bundle. The hosts come from an `ssh_authentication` connection or from the instance's stash (see [Hosts](#hosts)). Params and dependencies arrive as variables, and data the playbook records with `set_stats` becomes the step's resources.
 
-Ansible keeps no state between runs and has no built-in destroy. The playbook runs in full on every `provision`, so it should be idempotent, and the step needs a `decommission.yml` that undoes it.
+Ansible keeps no state between runs. The playbook runs in full on every `provision`, so it should be idempotent. Ansible has no built-in destroy either. When the hosts are deleted by an earlier step, nothing needs undoing, and the step needs no `decommission.yml`.
 
 ## Structure
 
 The step's `path` holds:
 
 - `playbook.yml`, run on `plan` and `provision`.
-- `decommission.yml`, run on `decommission`. It's required unless the step sets `skip_on_delete: true`.
+- Optionally, `decommission.yml`, run on `decommission`, for changes that outlive the hosts.
 - Optionally, `requirements.yml`, for roles and collections from Ansible Galaxy, and `ansible.cfg`.
+
+Playbooks can also be named with `.yaml`.
 
 ## Actions
 
@@ -24,7 +26,7 @@ The step's `path` holds:
 |--------|------|
 | `plan` | Checkov, then `ansible-playbook --check --diff playbook.yml` |
 | `provision` | Checkov, `ansible-playbook playbook.yml`, then publishes [resources](#resources) |
-| `decommission` | `ansible-playbook decommission.yml`, then deletes the step's resources |
+| `decommission` | `ansible-playbook decommission.yml` if it exists, then deletes the step's resources |
 
 When `requirements.yml` is present, `ansible-galaxy install -r requirements.yml` runs first.
 
@@ -61,7 +63,7 @@ Each host needs three fields, the same as in the [`ssh-authentication`](https://
 The provisioner takes its hosts from the first of these that has any:
 
 1. **The `ssh_authentication` connection**, merged with the `ssh_authentication` config: one host, usually a VM from another bundle. The config alone can also supply a whole host.
-2. **The instance stash entry `ansible/hosts`**: one or more hosts that an earlier step of the bundle wrote, with the `ssh_authentication` config overriding the same fields on every host.
+2. **The instance stash entry `provisioner/ansible/hosts`**: one or more hosts that an earlier step of the bundle wrote, with the `ssh_authentication` config overriding the same fields on every host.
 
 The stash entry is a JSON object with a `hosts` list. An OpenTofu step that creates VMs can write it with the [Massdriver provider](https://registry.terraform.io/providers/massdriver-cloud/massdriver/latest/docs/resources/stash_entry):
 
@@ -71,7 +73,7 @@ resource "tls_private_key" "ssh" {
 }
 
 resource "massdriver_stash_entry" "ansible_hosts" {
-  key    = "ansible/hosts"
+  key    = "provisioner/ansible/hosts"
   format = "JSON"
   sensitive_value = jsonencode({
     hosts = [for vm in aws_instance.web : {
@@ -83,9 +85,34 @@ resource "massdriver_stash_entry" "ansible_hosts" {
 }
 ```
 
-Every host is added to the `all` group of the inventory, so playbooks use `hosts: all`. Host keys are accepted on first connect.
-
 The entry lists the hosts as they were at the last `provision`, so instances that an autoscaling group adds later are configured on the next deployment. On `decommission`, some of the listed hosts may be gone: set `ignore_unreachable: true` on the plays in `decommission.yml`.
+
+### Inventory
+
+The provisioner builds the inventory from the hosts and passes it with `-i`. Don't supply one: an inventory file in the step directory, or an `inventory` setting in `ansible.cfg`, isn't used. For the two VMs above, the inventory is:
+
+```yaml
+all:
+  hosts:
+    203.0.113.10:
+      ansible_host: 203.0.113.10
+      ansible_user: ubuntu
+      ansible_ssh_private_key_file: ~/.ssh/hosts/host-0
+    203.0.113.11:
+      ansible_host: 203.0.113.11
+      ansible_user: ubuntu
+      ansible_ssh_private_key_file: ~/.ssh/hosts/host-1
+```
+
+| Host field | Inventory |
+|-|-|
+| `hostname` | The host's name (`inventory_hostname`) and `ansible_host` |
+| `user` | `ansible_user` |
+| `private_key` | Written to a file for `ansible_ssh_private_key_file` |
+
+- **Targeting:** every host is in the `all` group, and there are no other groups, so plays use `hosts: all`. A play that targets `localhost` fails the step, and so does a host whose `hostname` is a local address.
+- **Root:** `user` is usually a regular login, such as `ubuntu`. Use `become: true` for tasks that need root.
+- **Host keys** are accepted on first connect.
 
 ## Inputs
 

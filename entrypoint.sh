@@ -16,7 +16,7 @@ inventory_path="$entrypoint_dir/inventory.json"
 outputs_path="$entrypoint_dir/outputs.json"
 keys_dir="$HOME/.ssh/hosts"
 
-stash_key="ansible/hosts"
+stash_key="provisioner/ansible/hosts"
 
 # Utility function for extracting JSON booleans with default values (since jq "//" doesn't work for properly for booleans)
 jq_bool_default() {
@@ -80,12 +80,30 @@ validate_hosts() {
                 | "host \($i) is missing \"\($field)\""
             end),
         ([.[] | objects | .hostname | strings] | group_by(.) | map(select(length > 1)[0])[]
-            | "hostname \"\(.)\" appears more than once")
+            | "hostname \"\(.)\" appears more than once"),
+        (.[] | objects | .hostname | strings
+            | select(test("^(localhost(\\..*)?|127\\..*|::1|0\\.0\\.0\\.0)$"; "i"))
+            | "hostname \"\(.)\" is the local machine")
     ' <<< "$hosts")
 
     if [ -n "$errors" ]; then
         echo -e "${RED}Error: invalid hosts from $hosts_source:${NC}"
         echo "$errors" | sed 's/^/  - /'
+        exit 1
+    fi
+}
+
+# Utility function for checking that every play targets hosts from the
+# inventory and none targets localhost
+check_targets() {
+    local targets
+    targets=$(ANSIBLE_FORCE_COLOR=false ansible-playbook "${ansible_flags[@]}" --list-hosts "$playbook" | awk '
+        /^ +hosts \([0-9]+\):/ { in_hosts = 1; next }
+        in_hosts && NF == 1 { print $1; next }
+        { in_hosts = 0 }')
+
+    if grep -qixE 'localhost|127\.[0-9.]+|::1' <<< "$targets"; then
+        echo -e "${RED}Error: a play in $playbook targets localhost. Plays run against the inventory's hosts: use 'hosts: all'.${NC}"
         exit 1
     fi
 }
@@ -173,15 +191,15 @@ export ANSIBLE_FORCE_COLOR=true
 
 case $MASSDRIVER_DEPLOYMENT_ACTION in
     plan )
-        playbook=playbook.yml
+        playbook_name=playbook
         playbook_flags=(--check --diff)
         ;;
     provision )
-        playbook=playbook.yml
+        playbook_name=playbook
         playbook_flags=()
         ;;
     decommission )
-        playbook=decommission.yml
+        playbook_name=decommission
         playbook_flags=()
         ;;
     *)
@@ -190,8 +208,21 @@ case $MASSDRIVER_DEPLOYMENT_ACTION in
         ;;
 esac
 
-if [ ! -f "$playbook" ]; then
-    echo -e "${RED}Error: $playbook not found in step directory '$MASSDRIVER_STEP_PATH'.${NC}"
+playbook=""
+for candidate in "$playbook_name.yml" "$playbook_name.yaml"; do
+    if [ -f "$candidate" ]; then
+        playbook="$candidate"
+        break
+    fi
+done
+
+if [ -z "$playbook" ]; then
+    if [ "$MASSDRIVER_DEPLOYMENT_ACTION" = "decommission" ]; then
+        echo "No decommission.yml or decommission.yaml in step directory '$MASSDRIVER_STEP_PATH'. Skipping the playbook."
+        xo resource decommission
+        exit 0
+    fi
+    echo -e "${RED}Error: playbook.yml or playbook.yaml not found in step directory '$MASSDRIVER_STEP_PATH'.${NC}"
     exit 1
 fi
 
@@ -227,6 +258,8 @@ if [ -f requirements.yml ]; then
     echo "Installing Ansible Galaxy requirements..."
     ansible-galaxy install -r requirements.yml
 fi
+
+check_targets
 
 if [ "$MASSDRIVER_DEPLOYMENT_ACTION" != "decommission" ]; then
     evaluate_checkov
