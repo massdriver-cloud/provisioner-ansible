@@ -1,6 +1,6 @@
 # Ansible Provisioner
 
-> **Beta:** this provisioner is in beta.
+> **Alpha:** this provisioner is in alpha. Its design, including its configuration, may change before it is stable.
 
 Runs a step with [Ansible](https://www.ansible.com/). Source: [provisioner-ansible](https://github.com/massdriver-cloud/provisioner-ansible).
 
