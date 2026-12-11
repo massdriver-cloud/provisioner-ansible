@@ -110,7 +110,7 @@ all:
 | `user` | `ansible_user` |
 | `private_key` | Written to a file for `ansible_ssh_private_key_file` |
 
-- **Targeting:** every host is in the `all` group, and there are no other groups, so plays use `hosts: all`. A play that targets `localhost` fails the step, and so does a host whose `hostname` is a local address.
+- **Targeting:** every host is in the `all` group, and there are no other groups, so plays use `hosts: all`.
 - **Root:** `user` is usually a regular login, such as `ubuntu`. Use `become: true` for tasks that need root.
 - **Host keys** are accepted on first connect.
 

@@ -80,30 +80,12 @@ validate_hosts() {
                 | "host \($i) is missing \"\($field)\""
             end),
         ([.[] | objects | .hostname | strings] | group_by(.) | map(select(length > 1)[0])[]
-            | "hostname \"\(.)\" appears more than once"),
-        (.[] | objects | .hostname | strings
-            | select(test("^(localhost(\\..*)?|127\\..*|::1|0\\.0\\.0\\.0)$"; "i"))
-            | "hostname \"\(.)\" is the local machine")
+            | "hostname \"\(.)\" appears more than once")
     ' <<< "$hosts")
 
     if [ -n "$errors" ]; then
         echo -e "${RED}Error: invalid hosts from $hosts_source:${NC}"
         echo "$errors" | sed 's/^/  - /'
-        exit 1
-    fi
-}
-
-# Utility function for checking that every play targets hosts from the
-# inventory and none targets localhost
-check_targets() {
-    local targets
-    targets=$(ANSIBLE_FORCE_COLOR=false ansible-playbook "${ansible_flags[@]}" --list-hosts "$playbook" | awk '
-        /^ +hosts \([0-9]+\):/ { in_hosts = 1; next }
-        in_hosts && NF == 1 { print $1; next }
-        { in_hosts = 0 }')
-
-    if grep -qixE 'localhost|127\.[0-9.]+|::1' <<< "$targets"; then
-        echo -e "${RED}Error: a play in $playbook targets localhost. Plays run against the inventory's hosts: use 'hosts: all'.${NC}"
         exit 1
     fi
 }
@@ -258,8 +240,6 @@ if [ -f requirements.yml ]; then
     echo "Installing Ansible Galaxy requirements..."
     ansible-galaxy install -r requirements.yml
 fi
-
-check_targets
 
 if [ "$MASSDRIVER_DEPLOYMENT_ACTION" != "decommission" ]; then
     evaluate_checkov
