@@ -44,10 +44,10 @@ When there are no [hosts](#hosts), `plan` runs Checkov and skips the playbook, b
 
 ## Tooling
 
-* [Ansible](https://docs.ansible.com/): the `ansible` community package, which includes `ansible-core` and the common collections.
+* [Ansible](https://docs.ansible.com/) runs the step. The image has the `ansible` community package, which includes `ansible-core` and the common collections.
 * [Checkov](https://www.checkov.io/) scans the step's playbooks for policy and compliance violations on `plan` and `provision`.
 
-Images are tagged by the `ansible` package's major version (`massdrivercloud/provisioner-ansible:14`), plus `latest`.
+Images are tagged by the `ansible` package's major version, plus `latest`.
 
 ## Configuration
 
